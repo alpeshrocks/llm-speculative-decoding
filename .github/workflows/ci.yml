@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies (CPU)
+        run: uv sync --dev --frozen
+      - name: Lint and format check
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Typecheck
+        run: uv run mypy --strict src/
+      - name: Tests
+        env:
+          OMP_NUM_THREADS: "4"
+          VECLIB_MAXIMUM_THREADS: "4"
+        run: uv run pytest
+      - name: Compile Colab runner and validate notebook JSON
+        run: |
+          uv run python -m py_compile scripts/run_colab.py
+          uv run python -c "import json, pathlib; nb = json.loads(pathlib.Path('notebooks/colab_spec_decode.ipynb').read_text()); assert nb['nbformat'] == 4 and len(nb['cells']) > 0"
+      - name: Offline demo
+        env:
+          OMP_NUM_THREADS: "4"
+          VECLIB_MAXIMUM_THREADS: "4"
+        run: uv run llm-spec demo

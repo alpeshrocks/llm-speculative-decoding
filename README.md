@@ -167,7 +167,7 @@ flowchart LR
 - The coding assistant that built this repository authored all synthetic prompts, training motifs, and test fixtures. No human reviewed them.
 - Local timings ran on a shared Apple M3 host (8 cores, 16 GB RAM, `OMP_NUM_THREADS=4 VECLIB_MAXIMUM_THREADS=4`), with `load_avg_1m` saved in every row. CPU timings are noisier than isolated GPU runs.
 - On a tiny CPU model, extra draft passes and Python loop overhead can cancel forward-pass savings, so `tokens_per_target_pass` and `target_pass_ratio` are more stable than raw wall-clock speedups.
-- `scripts/run_colab.py` and `notebooks/colab_spec_decode.ipynb` were not run locally. They need about 7 GB of Hugging Face weights (`Qwen/Qwen2.5-0.5B-Instruct` and `Qwen/Qwen2.5-3B-Instruct`) and a CUDA GPU.
+- The Colab GPU run in `results/colab/colab_qwen_crossover.jsonl` used `Qwen/Qwen2.5-3B-Instruct` and `Qwen/Qwen2.5-0.5B-Instruct` on a Tesla T4. Because Hugging Face's `_assisted_decoding` only supports `batch_size = 1`, end-to-end assisted generation ran at `B=1`, while `B=1..16` used CUDA-event forward step timings with fixed `alpha=0.75`.
 - The roofline model uses fixed efficiency factors (`0.72` bandwidth, `0.55` compute) and nominal datasheet numbers instead of measured kernel profiles. Real crossover batch sizes depend on quantization, attention backend, context length, and acceptance rate.
 - `tree_spec.py` only supports greedy tree verification. SpecInfer-style stochastic tree rejection sampling is not implemented.
 - The offline `TinyGPT` corpus is small and structured. Acceptance rates on open-domain natural language with billion-parameter models will differ.

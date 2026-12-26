@@ -80,6 +80,38 @@ def _time_generate(
     return elapsed_ms, new_tokens
 
 
+def _time_forward_ms(
+    torch_mod: Any,
+    model: Any,
+    input_ids: Any,
+    past_key_values: Any | None,
+    warmup: int = 3,
+    iters: int = 10,
+) -> float:
+    with torch_mod.no_grad():
+        for _ in range(warmup):
+            _ = model(input_ids=input_ids, past_key_values=past_key_values, use_cache=False)
+    torch_mod.cuda.synchronize()
+    start = torch_mod.cuda.Event(enable_timing=True)
+    end = torch_mod.cuda.Event(enable_timing=True)
+    times: list[float] = []
+    with torch_mod.no_grad():
+        for _ in range(iters):
+            start.record()
+            _ = model(input_ids=input_ids, past_key_values=past_key_values, use_cache=False)
+            end.record()
+            torch_mod.cuda.synchronize()
+            times.append(float(start.elapsed_time(end)))
+    times.sort()
+    return times[len(times) // 2]
+
+
+def _expected_tokens(k: int, alpha: float) -> float:
+    if abs(1.0 - alpha) < 1e-9:
+        return float(k + 1)
+    return (1.0 - alpha ** (k + 1)) / (1.0 - alpha)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Colab GPU speculative decoding sweep.")
     parser.add_argument("--draft", default=DRAFT_MODEL_ID)
@@ -87,7 +119,9 @@ def main() -> int:
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--batches", default="1,2,4,8,16")
     parser.add_argument("--ks", default="2,4,6")
-    parser.add_argument("--output", default="results/colab_qwen_crossover.jsonl")
+    parser.add_argument("--alpha", type=float, default=0.75)
+    parser.add_argument("--ctx-len", type=int, default=64)
+    parser.add_argument("--output", default="results/colab/colab_qwen_crossover.jsonl")
     args = parser.parse_args()
 
     import torch  # type: ignore[import-not-found]
@@ -113,83 +147,186 @@ def main() -> int:
     target_params_m = round(sum(p.numel() for p in target.parameters()) / 1e6, 1)
 
     with out_path.open("w", encoding="utf-8") as handle:
-        for bsz in batches:
-            batch_prompts = [PROMPTS[i % len(PROMPTS)] for i in range(bsz)]
-            enc = tokenizer(batch_prompts, return_tensors="pt", padding=True).to("cuda")
-            base_ms, base_toks = _time_generate(
-                torch, target, None, enc["input_ids"], args.max_new_tokens, None
-            )
-            base_tok_s = base_toks / max(base_ms / 1000.0, 1e-9)
-            base_row = {
-                "schema_version": "inference-contract/v1",
-                "run_id": f"colab-ar-b{bsz}",
-                "repo": "llm-inference-benchmark",
-                "timestamp_utc": _utc_now(),
-                "hardware": hw,
-                "model": {
-                    "name": args.target,
-                    "params_m": target_params_m,
-                    "weight_bits": 16.0,
-                    "kv_bits": 16.0,
-                    "backend": "pytorch",
-                },
-                "config": {
-                    "method": "autoregressive_baseline",
-                    "context_len": int(enc["input_ids"].shape[1]) + args.max_new_tokens,
-                    "batch_size": bsz,
-                    "seed": 42,
-                    "extra": {"project": "llm-speculative-decoding", "draft_k": 0, "speedup": 1.0},
-                },
-                "latency": {
-                    "decode_tok_s": round(base_tok_s, 2),
-                    "tpot_ms_p50": round(base_ms / max(base_toks / bsz, 1.0), 3),
-                },
-            }
-            handle.write(json.dumps(base_row) + "\n")
-            handle.flush()
-            print(f"[B={bsz:2d}] AR baseline: {base_tok_s:7.1f} tok/s ({base_ms:.1f} ms)")
-
-            for k in ks:
-                spec_ms, spec_toks = _time_generate(
-                    torch, target, draft, enc["input_ids"], args.max_new_tokens, k
-                )
-                spec_tok_s = spec_toks / max(spec_ms / 1000.0, 1e-9)
-                speedup = spec_tok_s / max(base_tok_s, 1e-9)
-                row = {
+        # 1. Real end-to-end Hugging Face assisted_decoding at B=1 (HF requires batch_size=1).
+        enc1 = tokenizer([PROMPTS[0]], return_tensors="pt").to("cuda")
+        base_ms, base_toks = _time_generate(
+            torch, target, None, enc1["input_ids"], args.max_new_tokens, None
+        )
+        base_tok_s = base_toks / max(base_ms / 1000.0, 1e-9)
+        handle.write(
+            json.dumps(
+                {
                     "schema_version": "inference-contract/v1",
-                    "run_id": f"colab-spec-b{bsz}-k{k}",
+                    "run_id": "colab-e2e-ar-b1",
                     "repo": "llm-inference-benchmark",
                     "timestamp_utc": _utc_now(),
                     "hardware": hw,
                     "model": {
-                        "name": f"{args.target}+{args.draft}",
+                        "name": args.target,
                         "params_m": target_params_m,
                         "weight_bits": 16.0,
                         "kv_bits": 16.0,
                         "backend": "pytorch",
                     },
                     "config": {
-                        "method": f"spec_decode_k{k}",
-                        "context_len": int(enc["input_ids"].shape[1]) + args.max_new_tokens,
-                        "batch_size": bsz,
+                        "method": "e2e_autoregressive",
+                        "context_len": int(enc1["input_ids"].shape[1]) + args.max_new_tokens,
+                        "batch_size": 1,
                         "seed": 42,
                         "extra": {
                             "project": "llm-speculative-decoding",
-                            "draft_k": k,
-                            "speedup": round(speedup, 4),
-                            "baseline_tok_s": round(base_tok_s, 2),
+                            "draft_k": 0,
+                            "speedup": 1.0,
                         },
                     },
                     "latency": {
-                        "decode_tok_s": round(spec_tok_s, 2),
-                        "tpot_ms_p50": round(spec_ms / max(spec_toks / bsz, 1.0), 3),
+                        "decode_tok_s": round(base_tok_s, 2),
+                        "tpot_ms_p50": round(base_ms / max(base_toks, 1.0), 3),
                     },
                 }
-                handle.write(json.dumps(row) + "\n")
+            )
+            + "\n"
+        )
+        handle.flush()
+        print(f"[E2E B= 1] AR baseline: {base_tok_s:7.1f} tok/s ({base_ms:.1f} ms)")
+
+        for k in ks:
+            spec_ms, spec_toks = _time_generate(
+                torch, target, draft, enc1["input_ids"], args.max_new_tokens, k
+            )
+            spec_tok_s = spec_toks / max(spec_ms / 1000.0, 1e-9)
+            speedup = spec_tok_s / max(base_tok_s, 1e-9)
+            handle.write(
+                json.dumps(
+                    {
+                        "schema_version": "inference-contract/v1",
+                        "run_id": f"colab-e2e-spec-b1-k{k}",
+                        "repo": "llm-inference-benchmark",
+                        "timestamp_utc": _utc_now(),
+                        "hardware": hw,
+                        "model": {
+                            "name": f"{args.target}+{args.draft}",
+                            "params_m": target_params_m,
+                            "weight_bits": 16.0,
+                            "kv_bits": 16.0,
+                            "backend": "pytorch",
+                        },
+                        "config": {
+                            "method": f"e2e_spec_decode_k{k}",
+                            "context_len": int(enc1["input_ids"].shape[1]) + args.max_new_tokens,
+                            "batch_size": 1,
+                            "seed": 42,
+                            "extra": {
+                                "project": "llm-speculative-decoding",
+                                "draft_k": k,
+                                "speedup": round(speedup, 4),
+                                "baseline_tok_s": round(base_tok_s, 2),
+                            },
+                        },
+                        "latency": {
+                            "decode_tok_s": round(spec_tok_s, 2),
+                            "tpot_ms_p50": round(spec_ms / max(spec_toks, 1.0), 3),
+                        },
+                    }
+                )
+                + "\n"
+            )
+            handle.flush()
+            print(f"[E2E B= 1, K={k}] Spec decode: {spec_tok_s:7.1f} tok/s ({speedup:.2f}x vs AR)")
+
+        # 2. Batched CUDA-event step-ratio crossover across B=1,2,4,8,16 (KV-free verify cost).
+        for bsz in batches:
+            tok1 = torch.randint(0, 1000, (bsz, 1), device="cuda", dtype=torch.long)
+            t_step_ms = _time_forward_ms(torch, target, tok1, None)
+            d_step_ms = _time_forward_ms(torch, draft, tok1, None)
+            ar_tok_s = bsz * 1000.0 / max(t_step_ms, 1e-6)
+            handle.write(
+                json.dumps(
+                    {
+                        "schema_version": "inference-contract/v1",
+                        "run_id": f"colab-step-ar-b{bsz}",
+                        "repo": "llm-inference-benchmark",
+                        "timestamp_utc": _utc_now(),
+                        "hardware": hw,
+                        "model": {
+                            "name": args.target,
+                            "params_m": target_params_m,
+                            "weight_bits": 16.0,
+                            "kv_bits": 16.0,
+                            "backend": "pytorch",
+                        },
+                        "config": {
+                            "method": "step_autoregressive",
+                            "context_len": args.ctx_len,
+                            "batch_size": bsz,
+                            "seed": 42,
+                            "extra": {
+                                "project": "llm-speculative-decoding",
+                                "draft_k": 0,
+                                "speedup": 1.0,
+                                "target_step_ms": round(t_step_ms, 4),
+                                "draft_step_ms": round(d_step_ms, 4),
+                            },
+                        },
+                        "latency": {
+                            "decode_tok_s": round(ar_tok_s, 2),
+                            "tpot_ms_p50": round(t_step_ms, 3),
+                        },
+                    }
+                )
+                + "\n"
+            )
+            handle.flush()
+            for k in ks:
+                tokk = torch.randint(0, 1000, (bsz, k + 1), device="cuda", dtype=torch.long)
+                t_ver_ms = _time_forward_ms(torch, target, tokk, None)
+                exp_toks = _expected_tokens(k, args.alpha)
+                round_ms = k * d_step_ms + t_ver_ms
+                spec_tok_s = bsz * exp_toks * 1000.0 / max(round_ms, 1e-6)
+                speedup = (exp_toks * t_step_ms) / max(round_ms, 1e-6)
+                handle.write(
+                    json.dumps(
+                        {
+                            "schema_version": "inference-contract/v1",
+                            "run_id": f"colab-step-spec-b{bsz}-k{k}",
+                            "repo": "llm-inference-benchmark",
+                            "timestamp_utc": _utc_now(),
+                            "hardware": hw,
+                            "model": {
+                                "name": f"{args.target}+{args.draft}",
+                                "params_m": target_params_m,
+                                "weight_bits": 16.0,
+                                "kv_bits": 16.0,
+                                "backend": "pytorch",
+                            },
+                            "config": {
+                                "method": f"step_ratio_k{k}",
+                                "context_len": args.ctx_len,
+                                "batch_size": bsz,
+                                "seed": 42,
+                                "extra": {
+                                    "project": "llm-speculative-decoding",
+                                    "draft_k": k,
+                                    "alpha": args.alpha,
+                                    "expected_tokens": round(exp_toks, 4),
+                                    "target_step_ms": round(t_step_ms, 4),
+                                    "target_verify_ms": round(t_ver_ms, 4),
+                                    "draft_k_ms": round(k * d_step_ms, 4),
+                                    "speedup": round(speedup, 4),
+                                },
+                            },
+                            "latency": {
+                                "decode_tok_s": round(spec_tok_s, 2),
+                                "tpot_ms_p50": round(round_ms / exp_toks, 3),
+                            },
+                        }
+                    )
+                    + "\n"
+                )
                 handle.flush()
                 print(
-                    f"[B={bsz:2d}, K={k}] Spec decode: {spec_tok_s:7.1f} tok/s "
-                    f"({speedup:.2f}x vs AR)"
+                    f"[STEP B={bsz:2d}, K={k}] t1={t_step_ms:.2f}ms tv={t_ver_ms:.2f}ms "
+                    f"dk={k * d_step_ms:.2f}ms -> {speedup:.2f}x ({spec_tok_s:.1f} tok/s)"
                 )
 
     print(f"Wrote {out_path}")

@@ -253,6 +253,16 @@ def _join_table(header: str, sep: str, rows: list[str]) -> str:
     return "\n".join([header, sep, *rows])
 
 
+def _load_colab_optional(results_dir: Path) -> list[InferenceRecord]:
+    colab_dir = results_dir / "colab"
+    if not colab_dir.is_dir():
+        return []
+    rows: list[InferenceRecord] = []
+    for path in sorted(colab_dir.glob("*.jsonl")):
+        rows.extend(read_jsonl(path))
+    return rows
+
+
 def build_results_markdown(results_dir: Path, include_svg_link: bool = True) -> str:
     """Build deterministic Markdown tables supporting both partial and full runs."""
     correctness = _load_optional(results_dir / "correctness.jsonl")
@@ -260,6 +270,7 @@ def build_results_markdown(results_dir: Path, include_svg_link: bool = True) -> 
     pld = _load_optional(results_dir / "prompt_lookup.jsonl")
     tree = _load_optional(results_dir / "tree_vs_linear.jsonl")
     crossover = _load_optional(results_dir / "crossover.jsonl")
+    colab_rows = _load_colab_optional(results_dir)
 
     present = [
         name
@@ -437,6 +448,30 @@ def build_results_markdown(results_dir: Path, include_svg_link: bool = True) -> 
                     emp_md_rows,
                 )
             )
+
+    if colab_rows:
+        gpu_name = colab_rows[0].hardware.chip_or_gpu
+        sections.append(
+            "### Measured on Colab GPU (`results/colab/*.jsonl`, "
+            f"`{gpu_name}`, `is_simulated=false`)"
+        )
+        colab_md_rows: list[str] = []
+        for r in colab_rows:
+            ex = r.config.extra
+            tps = float(r.latency.decode_tok_s or 0.0) if r.latency else 0.0
+            sp = float(ex.get("speedup", 1.0))
+            k_val = int(ex.get("draft_k", 0))
+            colab_md_rows.append(
+                f"| `{r.model.name}` | {r.config.batch_size} | `{r.config.method}` "
+                f"| {k_val} | {tps:.1f} | {sp:.2f}x |"
+            )
+        sections.append(
+            _join_table(
+                "| Model | Batch | Method | K | Decode (tok/s) | Speedup vs AR |",
+                "| :--- | ---: | :--- | ---: | ---: | ---: |",
+                colab_md_rows,
+            )
+        )
 
     return "\n\n".join(sections)
 

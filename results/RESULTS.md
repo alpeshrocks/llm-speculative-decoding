@@ -72,3 +72,32 @@
 | 16 | 0.762 | 1.543 | 0.979 | 0.92x |
 | 32 | 1.127 | 2.571 | 1.098 | 0.94x |
 | 64 | 1.907 | 5.081 | 1.416 | 0.90x |
+
+### Measured on Colab GPU (`results/colab/*.jsonl`, `Tesla T4`, `is_simulated=false`)
+
+| Model | Batch | Method | K | Decode (tok/s) | Speedup vs AR |
+| :--- | ---: | :--- | ---: | ---: | ---: |
+| `Qwen/Qwen2.5-3B-Instruct` | 1 | `e2e_autoregressive` | 0 | 17.0 | 1.00x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 1 | `e2e_spec_decode_k2` | 2 | 13.3 | 0.78x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 1 | `e2e_spec_decode_k4` | 4 | 17.5 | 1.03x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 1 | `e2e_spec_decode_k6` | 6 | 16.2 | 0.95x |
+| `Qwen/Qwen2.5-3B-Instruct` | 1 | `step_autoregressive` | 0 | 17.9 | 1.00x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 1 | `step_ratio_k2` | 2 | 9.9 | 0.55x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 1 | `step_ratio_k4` | 4 | 9.8 | 0.55x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 1 | `step_ratio_k6` | 6 | 9.0 | 0.50x |
+| `Qwen/Qwen2.5-3B-Instruct` | 2 | `step_autoregressive` | 0 | 12.3 | 1.00x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 2 | `step_ratio_k2` | 2 | 16.8 | 1.36x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 2 | `step_ratio_k4` | 4 | 15.7 | 1.27x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 2 | `step_ratio_k6` | 6 | 13.8 | 1.12x |
+| `Qwen/Qwen2.5-3B-Instruct` | 4 | `step_autoregressive` | 0 | 24.3 | 1.00x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 4 | `step_ratio_k2` | 2 | 37.1 | 1.53x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 4 | `step_ratio_k4` | 4 | 36.5 | 1.50x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 4 | `step_ratio_k6` | 6 | 33.2 | 1.37x |
+| `Qwen/Qwen2.5-3B-Instruct` | 8 | `step_autoregressive` | 0 | 46.7 | 1.00x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 8 | `step_ratio_k2` | 2 | 70.1 | 1.50x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 8 | `step_ratio_k4` | 4 | 69.2 | 1.48x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 8 | `step_ratio_k6` | 6 | 62.1 | 1.33x |
+| `Qwen/Qwen2.5-3B-Instruct` | 16 | `step_autoregressive` | 0 | 91.3 | 1.00x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 16 | `step_ratio_k2` | 2 | 133.0 | 1.46x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 16 | `step_ratio_k4` | 4 | 95.9 | 1.05x |
+| `Qwen/Qwen2.5-3B-Instruct+Qwen/Qwen2.5-0.5B-Instruct` | 16 | `step_ratio_k6` | 6 | 90.1 | 0.99x |
